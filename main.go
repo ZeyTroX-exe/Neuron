@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"strings"
 )
 
 type Neuron struct {
@@ -12,118 +13,181 @@ type Neuron struct {
 	lr      float64
 }
 
-type Layer struct {
-	neurons []Neuron
-}
-
 type Network struct {
-	layers []Layer
-	out    *Neuron
-}
-
-func NewNetwork(layers int, size int, lr float64) *Network {
-	out := *NewNeuron(lr)
-	lrs := make([]Layer, layers)
-
-	for l := range lrs {
-		lrs[l] = *NewLayer(size, lr)
-	}
-
-	return &Network{layers: lrs, out: &out}
+	hidden []Neuron
+	out    []Neuron
 }
 
 func NewNeuron(lr float64) *Neuron {
-	return &Neuron{lr: lr, bias: 0.2}
+	return &Neuron{lr: lr}
 }
 
-func NewLayer(size int, lr float64) *Layer {
-	l := make([]Neuron, size)
-
-	for i := range l {
-		l[i] = *NewNeuron(lr)
+func NewNetwork(size int, lr float64, outsize int) *Network {
+	net := &Network{}
+	net.hidden = make([]Neuron, size)
+	for i := range net.hidden {
+		net.hidden[i] = *NewNeuron(lr)
 	}
 
-	return &Layer{neurons: l}
+	net.out = make([]Neuron, outsize)
+	for i := range net.out {
+		net.out[i] = *NewNeuron(lr)
+	}
+
+	return net
 }
 
-func (net *Network) Train(input []float64, target float64) {
-	input = scale(input)
+func softmax(in []float64) []float64 {
+	out := make([]float64, len(in))
 
-	forward := []float64{}
-	for n := range net.layers[0].neurons {
-		forward = append(forward, math.Max(0, net.layers[0].neurons[n].Predict(input)))
-	}
-
-	guess := net.out.Predict(forward)
-	for n := range net.layers[0].neurons {
-		if forward[n] <= 0 {
-			continue
+	max := in[0]
+	for _, v := range in {
+		if v > max {
+			max = v
 		}
-		err := (target - guess) * net.out.weights[n]
-		net.layers[0].neurons[n].Adjust(err, input)
 	}
 
-	err := target - guess
-	net.out.Adjust(err, forward)
+	sum := 0.0
+	for i, v := range in {
+		out[i] = math.Exp(v - max)
+		sum += out[i]
+	}
+
+	for i := range out {
+		out[i] /= sum
+	}
+
+	return out
 }
 
-func (net *Network) Predict(input []float64) float64 {
-	input = scale(input)
-
-	forward := []float64{}
-	for n := range net.layers[0].neurons {
-		forward = append(forward, math.Max(0, net.layers[0].neurons[n].Predict(input)))
+func (n *Network) Predict(input []float64) int {
+	forward := make([]float64, len(n.hidden))
+	for h := range n.hidden {
+		forward[h] = math.Max(0, n.hidden[h].Predict(input))
 	}
-	guess := net.out.Predict(forward)
-	return guess
+
+	guesses := make([]float64, len(n.out))
+	for o := range n.out {
+		guesses[o] = n.out[o].Predict(forward)
+	}
+
+	guesses = softmax(guesses)
+
+	best := 0
+	for g := range guesses {
+		if guesses[best] < guesses[g] {
+			best = g
+		}
+	}
+
+	return best
+}
+
+func (n *Network) Train(input []float64, targetIndex int) {
+	forward := make([]float64, len(n.hidden))
+	for h := range n.hidden {
+		forward[h] = math.Max(0, n.hidden[h].Predict(input))
+	}
+
+	guesses := make([]float64, len(n.out))
+	for o := range n.out {
+		guesses[o] = n.out[o].Predict(forward)
+	}
+
+	guesses = softmax(guesses)
+	errs := make([]float64, len(n.hidden))
+
+	for guess := range guesses {
+		exp := 0.0
+		if guess == targetIndex {
+			exp = 1.0
+		}
+
+		err := exp - guesses[guess]
+		for w := range n.hidden {
+			errs[w] += n.out[guess].weights[w] * err
+		}
+
+		n.out[guess].Adjust(err, forward)
+	}
+
+	for err := range errs {
+		if forward[err] > 0 {
+			n.hidden[err].Adjust(errs[err], input)
+		}
+	}
 }
 
 func (n *Neuron) Predict(input []float64) float64 {
 	if n.weights == nil {
 		n.weights = make([]float64, len(input))
-		for i := range len(input) {
+		for i := range input {
 			n.weights[i] = rand.Float64()
 		}
 	}
 
 	out := n.bias
 	for i := range input {
-		out += input[i] * n.weights[i]
+		out += n.weights[i] * input[i]
 	}
-
 	return out
 }
 
 func (n *Neuron) Adjust(err float64, input []float64) {
 	for w := range n.weights {
-		n.weights[w] += n.lr * err * input[w]
+		n.weights[w] += err * n.lr * input[w]
 	}
-	n.bias += n.lr * err
-}
-
-func scale(in []float64) []float64 {
-	out := []float64{}
-	for i := range in {
-		out = append(out, in[i]/100)
-	}
-	return out
+	n.bias += err * n.lr
 }
 
 func main() {
-	input := []float64{23, 51, 36, 61}
-	input2 := []float64{13, 11, 32, 22}
-	output := float64(31)
-	output2 := float64(82)
-
-	net := NewNetwork(1, 10, 0.001)
-
-	for range 500 {
-		net.Train(input, output)
-		net.Train(input2, output2)
+	vocab := map[string]int{
+		"the":       0,
+		"sun":       1,
+		"is":        2,
+		"bright":    3,
+		"sky":       4,
+		"blue":      5,
+		"grass":     6,
+		"green":     7,
+		"hot":       8,
+		"water":     9,
+		"important": 10,
+		"plants":    11,
+		"need":      12,
+		"are":       13,
 	}
 
-	fmt.Println(net.Predict(input))
+	text := []string{
+		"the sun is bright",
+		"the sky is blue",
+		"the grass is green",
+		"the sun is hot",
+		"the water is important",
+		"the plants need water",
+		"the sky is bright",
+		"the plants are green",
+	}
+
+	net := NewNetwork(8, 0.01, len(vocab))
+
+	for range 500 {
+		for i := range text {
+			tokenized := []float64{}
+			for _, word := range strings.Split(text[i], " ")[:3] {
+				tokenized = append(tokenized, float64(vocab[word]))
+			}
+
+			net.Train(tokenized, vocab[strings.Split(text[i], " ")[3]])
+		}
+
+	}
+
+	g := net.Predict([]float64{0, 1, 2})
+	for k, v := range vocab {
+		if g == v {
+			fmt.Println(k)
+		}
+	}
 
 }
-
-// todo: multi layer
